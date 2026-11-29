@@ -1,0 +1,99 @@
+---
+title: Architecture
+description: How the plugin gates startup on the host handshake, supervises the engine, and rewrites HTTP framing for Mesh.
+---
+
+# Architecture
+
+The plugin is about 300 lines of Rust across two files, plus a shell
+supervisor embedded in the entrypoint and a lifecycle test suite. Reading it
+end to end takes minutes; the authoritative text is
+[`src/main.rs`](https://github.com/Mesh-LLM/uzu-runtime-plugin/blob/main/src/main.rs)
+and
+[`src/http_transport.rs`](https://github.com/Mesh-LLM/uzu-runtime-plugin/blob/main/src/http_transport.rs).
+
+## Startup: nothing runs before the handshake
+
+`main` refuses to run standalone: without `MESH_LLM_PLUGIN_ENDPOINT` in the
+environment — which the Mesh host sets — it exits with "launch through Mesh;
+no engine started", before binding any port or touching the filesystem
+beyond the engine check. This is enforced by a test
+(`standalone_launch_never_starts_backend`).
+
+When launched by Mesh, the plugin:
+
+1. Checks the engine binary exists (`uzu-server` beside itself, or `--engine`).
+2. Binds two ephemeral loopback TCP ports: one for the Uzu server, one for
+   the HTTP adapter.
+3. Declares itself with the `plugin!` macro: metadata
+   (`uzu-runtime-plugin`, crate version, engine "Uzu"), startup policy
+   `Any`, and one inference provider `uzu` pointing at
+   `http://127.0.0.1:<adapter-port>/v1` — an endpoint marked
+   `managed_by_plugin` with protocol `openai_compatible`.
+4. Runs the host connection and waits for `on_initialize`/`on_initialized`.
+   `on_initialize` rejects any host whose plugin protocol version differs
+   from the SDK's, so an incompatible host **never starts the engine**
+   (tested). The wait is capped at 15 seconds ("Mesh handshake timed out").
+
+## Supervision: the engine dies with the connection
+
+The engine is started as a child of a dedicated `/bin/sh` supervisor script.
+The script polls the parent plugin PID and the engine PID once per second
+and kills the engine when either disappears — so a Mesh disconnect, a plugin
+SIGTERM, or even a plugin SIGKILL still reaps the backend.
+`tests/lifecycle.rs` covers soft disconnect, hard kill (SIGKILL), and
+asserts an unrelated process is left alone. At shutdown the plugin itself
+also sends `SIGTERM` to the child and waits for it. Every external argument
+is a separate argv item; there is no command interpolation anywhere.
+
+The engine runs as `server --model <model> --host 127.0.0.1 --port <port>
+--no-prefix-cache` with stdin/stdout discarded and stderr inherited, so Uzu
+logs flow to wherever the host sends plugin stderr.
+
+## The loopback adapter: framing repair, not a proxy
+
+Older Mesh hosts do not preserve chunk boundaries correctly for every SSE
+frame. `src/http_transport.rs` is a small adapter that decodes upstream HTTP
+framing and re-serves a connection-delimited body to Mesh:
+
+- Reads and parses request headers (`httparse`, max 64 headers, 64 KiB cap);
+  only `/v1/…` paths (not `//`) are accepted.
+- Forwards the request to the Uzu server with `reqwest` (no proxy) and
+  streams the response back as `HTTP/1.0 … Connection: close`, decoding
+  chunked transfer framing into plain bytes — the unit test feeds a
+  fragmented chunked SSE response and asserts no bytes are lost.
+- Monitors the client connection in a `tokio::select!` alongside each
+  upstream read, so a Mesh disconnect immediately cancels upstream
+  generation; a live cancellation/fresh-request smoke passed.
+
+## Hard limits
+
+- Requests must carry a single `Content-Length` up to **16 MiB**. Chunked
+  requests are rejected, pipelined requests are rejected.
+- Each relayed request has a **300-second timeout**.
+- It speaks only what Uzu's `/v1` surface needs. It is **not** a
+  general-purpose HTTP proxy.
+- Single-node Apple Silicon only tested. There is no public/multi-node
+  qualification, no release-install test, no plugin catalog publication, and
+  no automatic updater yet. The concurrency qualification is a passing
+  cancellation smoke, not an exhaustive study.
+
+## What goes wrong
+
+| Symptom | Cause |
+| --- | --- |
+| "launch through Mesh; no engine started" | Run outside the host — by design. |
+| "Mesh handshake timed out" after 15 s | Host did not complete the plugin handshake; check host version (v0.77+). |
+| "incompatible host plugin protocol" | Host SDK protocol version differs from the pinned `mesh-llm-plugin` revision. |
+| "missing credential-free uzu-server: …" | Engine not beside the binary and no `--engine` given. |
+| "Uzu exited: …" | The engine process died; its stderr carries Uzu's own diagnostics. |
+| "chunked requests are not supported" / "request too large" | Adapter limits: Content-Length ≤ 16 MiB, no chunked/pipelined requests. |
+
+## Exact behaviors and where they live
+
+| Behavior | Source |
+| --- | --- |
+| Standalone gate, engine check, ports, supervisor | `src/main.rs` |
+| Handshake timeout (15 s) and protocol check | `src/main.rs` (`tokio::select!` / `on_initialize`) |
+| Framing decode, 16 MiB, 300 s, cancellation | `src/http_transport.rs` |
+| Reaping guarantees | `tests/lifecycle.rs` |

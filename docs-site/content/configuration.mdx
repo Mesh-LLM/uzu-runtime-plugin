@@ -1,0 +1,86 @@
+---
+title: Configuration
+description: Every option the plugin accepts, the Mesh configuration keys around it, and the model-ID rules.
+---
+
+# Configuration
+
+The plugin takes exactly two CLI options; everything else lives in your Mesh
+configuration. There are no environment variables to set and no config file
+of its own.
+
+## Plugin options
+
+| Option | Required | Default | Meaning |
+| --- | --- | --- | --- |
+| `--model <id-or-dir>` | **Yes** | none | Uzu model id or converted model directory; fetched by Uzu when missing. The plugin refuses to start without it. |
+| `--engine <path>` | No | `uzu-server` beside the plugin executable | Absolute path to the patched, credential-free Uzu server binary. |
+
+Example: `args = ["--model", "alibaba:qwen3.8:27b:mirai:mirai-m:4"]` — a
+separate argv item per argument; the supervisor performs no command
+interpolation.
+
+## Mesh configuration
+
+The plugin is launched by the Mesh host, so its behavior is shaped by your
+MeshLLM config (normally `~/.mesh-llm/config.toml`):
+
+```toml
+[runtime]
+mode = "on_demand"
+
+[[plugin]]
+name = "uzu-runtime-plugin"
+# command = "/absolute/path/to/uzu-plugin"   # source build or manual download only
+args = ["--model", "alibaba:qwen3.8:27b:mirai:mirai-m:4"]
+```
+
+- `name` must be `uzu-runtime-plugin` — the identity the plugin declares
+  during the host handshake and the one the GitHub installer registers.
+- `command` is only needed when the plugin was not installed by the Mesh CLI
+  (manual download or source build). A CLI install registers the path for
+  you.
+- `args` is where the required `--model` goes, because the released Mesh CLI
+  has no install-time plugin-argument flag.
+
+The repo's [`plugin.toml`](https://github.com/Mesh-LLM/uzu-runtime-plugin/blob/main/plugin.toml)
+declares the manifest the host launches: `name = "uzu-runtime-plugin"`,
+version `0.1.1`, description "Local Uzu Metal inference for Mesh", and
+`command = "uzu-runtime-plugin"` (the packaged binary name).
+
+## Model IDs
+
+- Use the **exact model ID** returned by `GET /v1/models` on the served
+  endpoint — for the tested model that is
+  `alibaba:qwen3.8:27b:mirai:mirai-m:4`.
+- Models come from Uzu's converted-model catalog and are downloaded on first
+  launch through Uzu; the plugin bundles or downloads no weights itself.
+- Uzu's catalog, as checked for this prototype, had **no Gemma conversion** —
+  this plugin cannot load the ladder's Gemma GGUFs. GGUF and Skippy split
+  execution are not supported at all.
+- The tested Qwen conversion **advertises no tool support**: do not assume
+  agent tool-call compatibility.
+- The engine is started with `--no-prefix-cache`; there is no option to
+  change that today.
+
+## What goes wrong
+
+- **Wrong model ID format.** Requests must use the ID from `/v1/models`;
+  guessing a catalog string fails at request time, not at startup.
+- **Assuming GGUF works.** Pointing `--model` at a GGUF file is unsupported;
+  use Uzu-converted models only.
+- **Relying on tool calls.** The tested conversion advertises no tools, so
+  agent-style tool-call requests have no tested path.
+- **Standalone launch.** Running the binary by hand fails immediately with
+  "launch through Mesh; no engine started" — this is deliberate (see
+  [Architecture](/architecture/)).
+
+## Where the truth lives
+
+- Options as parsed: [`src/main.rs`](https://github.com/Mesh-LLM/uzu-runtime-plugin/blob/main/src/main.rs)
+  (`struct Args`).
+- Engine flags actually passed: the supervisor command in the same file
+  (`server --model … --host 127.0.0.1 --port … --no-prefix-cache`).
+- Install-time behavior: the repo
+  [README](https://github.com/Mesh-LLM/uzu-runtime-plugin/blob/main/README.md),
+  which stays the source of record.
