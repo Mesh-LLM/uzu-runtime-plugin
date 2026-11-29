@@ -1,0 +1,110 @@
+---
+title: Install the release
+description: Install the published Apple Silicon package with the Mesh CLI, configure a model, and verify end to end.
+---
+
+# Install the release
+
+The published release is an Apple Silicon package containing both executables
+— the plugin control binary (`uzu-runtime-plugin`) and the patched, bundled
+Uzu engine (`uzu-server`) — plus licenses and the engine patch. Install it
+with the stock MeshLLM CLI; no source build and no model download happen at
+install time:
+
+```sh
+mesh-llm plugins install Mesh-LLM/uzu-runtime-plugin
+mesh-llm plugins info uzu-runtime-plugin
+```
+
+Requirements: an Apple Silicon Mac running **macOS 26.4+** (the upstream
+Metal 4 minimum), MeshLLM **v0.77+** (tested with 0.78.1), and an
+Uzu-converted model. GGUF and Skippy split execution are not supported.
+
+## Configure a model and run
+
+Installation alone does **not** select a model: the plugin requires
+`--model`, and the released Mesh CLI has no install-time plugin-argument
+flag. Add this to your Mesh configuration (normally
+`~/.mesh-llm/config.toml`) — no `command` path is needed for a CLI-installed
+plugin:
+
+```toml
+[runtime]
+mode = "on_demand"
+
+[[plugin]]
+name = "uzu-runtime-plugin"
+args = ["--model", "alibaba:qwen3.8:27b:mirai:mirai-m:4"]
+```
+
+Start Mesh and query its OpenAI-compatible API:
+
+```sh
+mesh-llm serve
+curl http://127.0.0.1:9337/v1/models
+curl http://127.0.0.1:9337/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"alibaba:qwen3.8:27b:mirai:mirai-m:4","messages":[{"role":"user","content":"Explain how a compiler works."}],"max_tokens":256,"enable_thinking":false,"stream":true}'
+```
+
+The first launch downloads missing weights through Uzu — allow time for the
+download and loading. The engine's model cache is retained on shutdown. Use
+the exact model ID returned by `/v1/models`; the model-ID caveats (no Gemma
+conversion, no tool support in the tested conversion) are on the
+[Configuration](/configuration/) page.
+
+## Manual download instead of the CLI
+
+Download `uzu-runtime-plugin-aarch64-apple-darwin.tar.gz` and its `.sha256`
+from the same [release](https://github.com/Mesh-LLM/uzu-runtime-plugin/releases),
+then verify and extract:
+
+```sh
+shasum -a 256 -c uzu-runtime-plugin-aarch64-apple-darwin.tar.gz.sha256
+tar xzf uzu-runtime-plugin-aarch64-apple-darwin.tar.gz
+```
+
+Use the same `[runtime]`/`[[plugin]]` configuration with name
+`uzu-runtime-plugin` and `command` pointing at the extracted
+`uzu-runtime-plugin/uzu-runtime-plugin`. Keep `uzu-server` beside it — the
+plugin finds the engine as a sibling by default. The archive uses the
+repository name for Mesh GitHub-installer compatibility; a source-built
+control binary is instead named `uzu-plugin` (see
+[Build from source](/getting-started/build/)). Model arguments are still
+required.
+
+## Signing and Gatekeeper
+
+Both executables are **ad-hoc signed, not Apple Developer signed or
+notarized**. Gatekeeper may require explicit approval of downloaded binaries;
+a matching checksum is not an Apple trust assertion, and no Apple signing
+credentials are used anywhere in the pipeline.
+
+## What goes wrong
+
+- **Plugin starts, then exits with "launch through Mesh; no engine
+  started".** You ran the binary directly. It only starts an engine after a
+  compatible Mesh host handshake — launch it through `mesh-llm serve`.
+- **Handshake times out after 15 seconds.** The plugin checked your Mesh
+  host's plugin protocol and gave up before starting the engine. Upgrade the
+  host; the plugin requires MeshLLM v0.77+.
+- **Weights download stalls the first request.** Uzu fetches missing weights
+  on first launch; the download happens inside the request path, not at
+  install time.
+- **`--model` rejected or model not found.** Use the exact ID from
+  `/v1/models`, and remember GGUF files cannot be loaded (see
+  [Configuration](/configuration/)).
+
+## Exact commands and defaults
+
+| Step | Command |
+| --- | --- |
+| Install via Mesh CLI | `mesh-llm plugins install Mesh-LLM/uzu-runtime-plugin` |
+| Inspect install | `mesh-llm plugins info uzu-runtime-plugin` |
+| Verify manual download | `shasum -a 256 -c uzu-runtime-plugin-aarch64-apple-darwin.tar.gz.sha256` |
+| Extract manual download | `tar xzf uzu-runtime-plugin-aarch64-apple-darwin.tar.gz` |
+| Start the host | `mesh-llm serve` |
+
+Published tags live on the
+[releases page](https://github.com/Mesh-LLM/uzu-runtime-plugin/releases) — a
+workflow run is not itself a release (see [Releasing](/releasing/)).

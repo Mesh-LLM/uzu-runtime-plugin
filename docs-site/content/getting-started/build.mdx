@@ -1,0 +1,90 @@
+---
+title: Build from source
+description: Compile the control plugin with just, and build the pinned, patched Uzu engine that must sit beside it.
+---
+
+# Build from source
+
+The plugin is two binaries. The control plugin is an ordinary Rust crate in
+this repository; the Uzu engine is built separately from a pinned upstream
+commit with this repo's patch applied. Both are Apple Silicon/macOS only.
+
+## Build and verify the control plugin
+
+```sh
+just verify
+just build
+```
+
+`just verify` runs formatting, warning-denying Clippy
+(`cargo clippy --all-targets -- -D warnings`), and all seven plugin tests.
+The binary lands in `target/release/uzu-plugin` — note the source-built
+control binary keeps the crate name `uzu-plugin`, even though the plugin
+identity and the release-package binary are `uzu-runtime-plugin`. `just
+clean` removes Cargo outputs.
+
+Tests use fake backends and never touch models or the macOS Keychain, so the
+full suite is safe to run on any machine.
+
+## Build the engine
+
+Build Uzu from commit
+`0d60981a899c79fc1c29ab3ca1c5aeff937affff` with Rust 1.99.0, applying this
+repo's [`uzu-server.patch`](https://github.com/Mesh-LLM/uzu-runtime-plugin/blob/main/uzu-server.patch)
+in that checkout:
+
+```sh
+git apply /absolute/path/to/uzu-runtime-plugin/uzu-server.patch
+RUSTC_BOOTSTRAP=1 cargo build --locked --release -p cli
+```
+
+Then copy Uzu's `target/release/cli` beside `target/release/uzu-plugin`,
+naming it `uzu-server`. Preserve
+[`UZU_LICENSE`](https://github.com/Mesh-LLM/uzu-runtime-plugin/blob/main/UZU_LICENSE)
+when distributing the engine — the control plugin is Apache-2.0, Uzu is
+MIT-licensed. The Mesh plugin SDK is pinned by revision in
+[`Cargo.toml`](https://github.com/Mesh-LLM/uzu-runtime-plugin/blob/main/Cargo.toml)
+and `Cargo.lock`.
+
+**Use the patched engine.** Stock Uzu CLI startup accesses application
+Keychain settings and discovers other local providers. The patch removes that
+path for credential-free unattended serving and selects Uzu's universal
+downloader. If your engine lives elsewhere, override the sibling default with
+`--engine /absolute/path/uzu-server`.
+
+## Configure the source build
+
+Point `[[plugin]].command` at the built control binary and keep `uzu-server`
+next to it:
+
+```toml
+[runtime]
+mode = "on_demand"
+
+[[plugin]]
+name = "uzu-runtime-plugin"
+command = "/absolute/path/to/uzu-plugin"
+args = ["--model", "alibaba:qwen3.8:27b:mirai:mirai-m:4"]
+```
+
+## What goes wrong
+
+- **`ensure` panic: missing credential-free uzu-server.** The plugin looked
+  for `uzu-server` next to its own executable and didn't find it. Copy the
+  engine there or pass `--engine`.
+- **Patch apply fails.** Your Uzu checkout is not exactly at the pinned
+  commit, or is dirty. The packaging script enforces a clean checkout at
+  `0d60981a…` for the same reason.
+- **Metal/SDK errors during the engine build.** Upstream requires the macOS
+  26.4 SDK (Metal 4). The packaging script checks `metal --version` and the
+  SDK version before spending time compiling.
+
+## Exact commands and defaults
+
+| Command | Effect |
+| --- | --- |
+| `just verify` | `cargo fmt --all --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` |
+| `just build` | `cargo build --release` → `target/release/uzu-plugin` |
+| `just clean` | `cargo clean` |
+| Engine build | `RUSTC_BOOTSTRAP=1 cargo build --locked --release -p cli` at pinned Uzu commit, Rust 1.99.0 |
+| `--engine` | Absolute path override; default is `uzu-server` beside the plugin binary |

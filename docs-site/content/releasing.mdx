@@ -1,0 +1,92 @@
+---
+title: Releasing
+description: How the macOS packaging workflow builds, signs, and publishes Apple Silicon releases — and what does not make a release.
+---
+
+# Releasing
+
+One GitHub Actions workflow,
+[`.github/workflows/release.yml`](https://github.com/Mesh-LLM/uzu-runtime-plugin/blob/main/.github/workflows/release.yml)
+("macOS package"), handles both CI packaging and tagged releases.
+
+## When it runs
+
+The workflow triggers on every pull request, every push to `main`, every
+`v*` tag push, and manual dispatch. **Only matching `vX.Y.Z` tags publish
+releases** — a manual dispatch or a `main` push produces workflow artifacts
+only. A workflow run is not itself a release; published tags live on the
+[releases page](https://github.com/Mesh-LLM/uzu-runtime-plugin/releases).
+
+## The packaging job
+
+It runs on `macos-26` (the Metal 4 / macOS 26.4 SDK is required by the pinned
+Uzu — not `macos-15`) with a 60-minute timeout, and:
+
+1. Installs pinned Rust 1.99.0 and runs formatting, warning-denying Clippy,
+   and the full test suite (`cargo test --locked`).
+2. On tags, checks that the tag version matches `version` in **both**
+   `Cargo.toml` and `plugin.toml` — a mismatch fails the run.
+3. Clones upstream Uzu and checks out the pinned commit
+   `0d60981a899c79fc1c29ab3ca1c5aeff937affff`.
+4. Runs `bash scripts/package-macos.sh "$RUNNER_TEMP/uzu"`, which:
+   - verifies the checkout is exactly at the pinned revision and clean, and
+     that the SDK meets the 26.4 minimum before compiling;
+   - applies `uzu-server.patch`, builds both binaries with `-j 2`, and
+     stages the bundle: `uzu-runtime-plugin`, `uzu-server`, a rewritten
+     `plugin.toml`, `README.md`, `LICENSE`, `UZU_LICENSE`,
+     `uzu-server.patch`, and `UPSTREAM_REVISION`;
+   - ad-hoc signs each binary (`codesign --force --sign -`), verifies
+     strictly, records `otool -L` output, and **fails if any dependency
+     points at `/opt/`, `/Users/`, or `/usr/local/`** (no Homebrew or
+     build-machine dylibs);
+   - writes `BINARIES.sha256` inside the bundle, then archives as
+     `dist/uzu-runtime-plugin-aarch64-apple-darwin.tar.gz` with a sibling
+     `.sha256`;
+   - smoke-tests the extracted archive (`scripts/smoke-package.sh`):
+     checksums, signature, `--help`, manifest keys, and that the plugin
+     **refuses to start an engine** outside Mesh;
+   - always reverses the engine patch and cleans both Cargo targets.
+
+The archive is uploaded as the `uzu-runtime-plugin-macos` artifact. No model
+weights are bundled or downloaded during packaging or tests.
+
+## The publish job
+
+Only on tags: downloads the artifact, re-verifies the archive checksum, and
+runs `gh release create` for the tag with the exact tested archive and its
+`.sha256`. Release notes state the platform requirements, the ad-hoc (not
+notarized) signing, and that the pinned patched Uzu and licenses are
+included.
+
+## Cutting a release
+
+1. Bump `version` in `Cargo.toml` **and** `plugin.toml` to the same `X.Y.Z`.
+2. Tag `vX.Y.Z` and push the tag.
+3. The workflow runs the packaging job, then the publish job creates the
+   GitHub release.
+
+Maintainers doing it locally use the same script the workflow uses:
+`bash scripts/package-macos.sh /path/to/clean/pinned/uzu`. PR runs are dry
+runs: same script, artifact output only.
+
+## What goes wrong
+
+- **Tag/version mismatch fails the run.** The workflow greps `Cargo.toml`
+  and `plugin.toml` for the tag version; both must match exactly.
+- **Dirty or wrong-revision Uzu checkout.** The packaging script refuses to
+  proceed unless the engine checkout is exactly at the pinned commit with a
+  clean status.
+- **Expecting a release from a manual dispatch.** Manual runs produce only
+  the `uzu-runtime-plugin-macos` artifact; nothing is published.
+- **Signing confusion.** Binaries are ad-hoc signed. Recipients see
+  Gatekeeper prompts; there are no Apple Developer credentials in the
+  pipeline.
+
+## Exact workflow inputs
+
+| Trigger | Result |
+| --- | --- |
+| `pull_request` / push to `main` / `workflow_dispatch` | Verify, package, smoke, upload artifact |
+| push of tag matching `v*` | Everything above, then publish the GitHub release |
+| Runner | `macos-26`, Rust 1.99.0, 60 min timeout |
+| Artifact | `dist/uzu-runtime-plugin-aarch64-apple-darwin.tar.gz` + `.sha256` |
