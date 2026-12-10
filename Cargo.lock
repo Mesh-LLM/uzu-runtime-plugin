@@ -1569,6 +1569,7 @@ dependencies = [
  "reqwest",
  "tempfile",
  "tokio",
+ "windows-sys",
 ]
 
 [[package]]

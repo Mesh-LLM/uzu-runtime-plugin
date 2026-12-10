@@ -1,9 +1,13 @@
+mod engine;
 mod http_transport;
 
 use anyhow::{Context, Result, ensure};
 use clap::Parser;
 use mesh_llm_plugin::{PluginMetadata, PluginRuntime, PluginStartupPolicy, plugin_server_info};
-use std::{path::PathBuf, process::Stdio, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 #[derive(Parser)]
 #[command(version, about = "Managed Uzu inference for Mesh")]
@@ -27,6 +31,11 @@ fn plugin(url: String) -> mesh_llm_plugin::SimplePlugin {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    #[cfg(windows)]
+    if let Some(arguments) = engine::supervisor_arguments() {
+        return engine::run_supervisor(arguments).await;
+    }
+
     let args = Args::parse();
     ensure!(
         std::env::var_os("MESH_LLM_PLUGIN_ENDPOINT").is_some(),
@@ -36,7 +45,7 @@ async fn main() -> Result<()> {
         std::env::current_exe()?
             .parent()
             .context("binary directory")?
-            .join("uzu-server"),
+            .join(Path::new("uzu-server").with_extension(std::env::consts::EXE_EXTENSION)),
     );
     ensure!(
         engine.is_file(),
@@ -72,40 +81,7 @@ async fn main() -> Result<()> {
         _ = initialized.notified() => {},
         _ = tokio::time::sleep(std::time::Duration::from_secs(15)) => anyhow::bail!("Mesh handshake timed out"),
     }
-    // Dedicated shell supervisor reaps its child even if Mesh kills this plugin.
-    // No command interpolation: every external argument is a separate argv item.
-    let supervisor = r#"parent=$1; shift
-"$@" & child=$!
-cleanup() { trap - TERM INT EXIT; kill "$child" 2>/dev/null; wait "$child" 2>/dev/null; }
-trap 'cleanup; exit' TERM INT
-trap cleanup EXIT
-while kill -0 "$parent" 2>/dev/null && kill -0 "$child" 2>/dev/null; do sleep 1; done
-kill "$child" 2>/dev/null
-wait "$child"
-"#;
-    let mut child = tokio::process::Command::new("/bin/sh")
-        .args([
-            "-c",
-            supervisor,
-            "uzu-supervisor",
-            &std::process::id().to_string(),
-        ])
-        .arg(engine)
-        .args([
-            "server",
-            "--model",
-            &args.model,
-            "--host",
-            "127.0.0.1",
-            "--port",
-            &port.to_string(),
-            "--no-prefix-cache",
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::inherit())
-        .spawn()
-        .context("start Uzu supervisor")?;
+    let mut child = engine::Engine::start(&engine, &args.model, port).await?;
     let transport = http_transport::serve(frontend, format!("http://127.0.0.1:{port}"));
     tokio::pin!(transport);
     let result = tokio::select! {
@@ -114,21 +90,21 @@ wait "$child"
         status = child.wait() => Err(anyhow::anyhow!("Uzu exited: {}", status?)),
         _ = shutdown() => Ok(()),
     };
-    // Closing the connection or receiving SIGTERM ends only our owned process.
-    if let Some(id) = child.id() {
-        let _ = tokio::process::Command::new("/bin/kill")
-            .args(["-TERM", &id.to_string()])
-            .status()
-            .await;
-        let _ = child.wait().await;
-    }
+    child.stop().await;
     result
 }
 
 async fn shutdown() {
-    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-        .expect("SIGTERM handler");
-    tokio::select! { _ = term.recv() => {}, _ = tokio::signal::ctrl_c() => {} }
+    #[cfg(unix)]
+    {
+        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .expect("SIGTERM handler");
+        tokio::select! { _ = term.recv() => {}, _ = tokio::signal::ctrl_c() => {} }
+    }
+    #[cfg(windows)]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
 }
 
 #[cfg(test)]
