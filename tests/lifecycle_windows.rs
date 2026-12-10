@@ -23,25 +23,23 @@ async fn host_kill_reaps_only_owned_backend() {
 
 async fn check_cleanup(hard_kill: bool) {
     let directory = tempfile::tempdir().unwrap();
-    let executable = directory.path().join("fake-backend.cmd");
-    std::fs::write(
-        &executable,
-        concat!(
-            "@echo off\r\n",
-            "powershell.exe -NoProfile -NonInteractive -Command ",
-            "\"Set-Content -LiteralPath pid -Value $PID; Start-Sleep -Seconds 60\"\r\n",
-        ),
-    )
-    .unwrap();
+    let executable = directory.path().join("fake-backend.exe");
+    let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+    let status = Command::new(rustc)
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/lifecycle_engine.rs"
+        ))
+        .arg("-o")
+        .arg(&executable)
+        .status()
+        .await
+        .unwrap();
+    assert!(status.success(), "could not compile the backend fixture");
     let unique = directory.path().file_name().unwrap().to_str().unwrap();
     let listener = bind_side_stream("uzu-runtime-test", unique).await.unwrap();
-    let mut unrelated = Command::new("powershell.exe")
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            "Start-Sleep -Seconds 60",
-        ])
+    let mut unrelated = Command::new(&executable)
+        .arg("unrelated")
         .kill_on_drop(true)
         .spawn()
         .unwrap();
@@ -93,6 +91,10 @@ async fn check_cleanup(hard_kill: bool) {
             {
                 break pid;
             }
+            assert!(
+                plugin.try_wait().unwrap().is_none(),
+                "plugin exited before its backend started"
+            );
             time::sleep(Duration::from_millis(50)).await;
         }
     })
