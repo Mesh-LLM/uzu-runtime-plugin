@@ -1,13 +1,15 @@
 # Uzu runtime plugin for MeshLLM
 
-Run [Uzu](https://github.com/trymirai/uzu)'s Apple Silicon inference engine through
+Run the [Uzu](https://github.com/trymirai/uzu) inference engine through
 [MeshLLM](https://github.com/Mesh-LLM/mesh-llm). Mesh owns model discovery and
 routing; this external plugin owns a local Uzu server and its lifecycle.
 
 **Experimental.** Tested on an M5 Max with MeshLLM 0.78.1. Requires MeshLLM v0.77+
 and Uzu-converted models; GGUF and Skippy split execution are not supported.
-The macOS packaging workflow builds Apple Silicon archives with the patched Uzu
-engine. Requires **macOS 26.4+** (upstream Metal 4 minimum). See [releases](https://github.com/Mesh-LLM/uzu-runtime-plugin/releases) for published tags; a workflow run is not itself a release.
+The packaging workflow builds the patched Uzu engine for Apple Silicon Metal
+on **macOS 26.4+** and for CPU inference on Linux x86-64 and ARM64. The Linux
+engine requires a glibc-based distribution and the ALSA runtime library.
+See [releases](https://github.com/Mesh-LLM/uzu-runtime-plugin/releases) for published archives.
 
 ## Binary packages
 
@@ -18,7 +20,7 @@ mesh-llm plugins install Mesh-LLM/uzu-runtime-plugin
 mesh-llm plugins info uzu-runtime-plugin
 ```
 
-The CLI downloads the matching Apple Silicon release and installs both binaries.
+The CLI downloads the archive matching the Mesh node's platform and installs both binaries.
 Installation alone does **not** select a model: this plugin requires `--model`,
 and the released Mesh CLI has no install-time plugin-argument flag. Add the small
 configuration below (no `command` path needed for a CLI-installed plugin), then
@@ -47,14 +49,16 @@ it. The archive uses the repository name for Mesh GitHub-installer compatibility
 the source-built control binary remains `uzu-plugin`. Model arguments are still
 required. No weights are bundled or downloaded during packaging/tests.
 
-Both executables are ad-hoc signed, **not Apple Developer signed or notarized**.
+Both macOS executables are ad-hoc signed, **not Apple Developer signed or notarized**.
 Gatekeeper may require explicit approval of downloaded binaries; a checksum is
 not an Apple trust assertion. No Apple signing credentials are used.
 
 Maintainers: `bash scripts/package-macos.sh /path/to/clean/pinned/uzu` builds,
 signs, archives, checks hashes and smokes the extracted package. It restores the
-engine patch and cleans both Cargo targets afterwards. The workflow uses the same
-script for PR dry runs and tags. Only matching `vX.Y.Z` tags publish releases;
+engine patch and cleans both Cargo targets afterwards. On Linux, run
+`bash scripts/package-linux.sh /path/to/clean/pinned/uzu` with CMake, pkg-config,
+and the ALSA and OpenSSL development packages installed. Both scripts run on PRs
+and release tags. Only matching `vX.Y.Z` tags publish releases;
 manual dispatch just produces workflow artifacts.
 
 ## Performance

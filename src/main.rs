@@ -6,7 +6,7 @@ use mesh_llm_plugin::{PluginMetadata, PluginRuntime, PluginStartupPolicy, plugin
 use std::{path::PathBuf, process::Stdio, sync::Arc};
 
 #[derive(Parser)]
-#[command(version, about = "Managed Uzu inference for Mesh (Apple Silicon)")]
+#[command(version, about = "Managed Uzu inference for Mesh")]
 struct Args {
     /// Uzu model id or converted model directory; fetched by Uzu when missing.
     #[arg(long)]
@@ -19,7 +19,7 @@ struct Args {
 fn plugin(url: String) -> mesh_llm_plugin::SimplePlugin {
     mesh_llm_plugin::plugin! {
         metadata: PluginMetadata::new("uzu-runtime-plugin", env!("CARGO_PKG_VERSION"), plugin_server_info(
-            "uzu-runtime-plugin", env!("CARGO_PKG_VERSION"), "Uzu", "Local Uzu Metal inference", None::<String>)),
+            "uzu-runtime-plugin", env!("CARGO_PKG_VERSION"), "Uzu", "Local Uzu inference", None::<String>)),
         startup_policy: PluginStartupPolicy::Any,
         inference: [mesh_llm_plugin::inference::provider("uzu", url)],
     }
