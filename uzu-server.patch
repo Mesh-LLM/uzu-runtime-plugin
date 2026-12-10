@@ -152,3 +152,21 @@ index 2bdc7a7..1d09abc 100644
          tensor.read.set(true);
          Ok(data.into_boxed_slice())
      }
+diff --git a/crates/uzu-engine/build/cpu/compiler.rs b/crates/uzu-engine/build/cpu/compiler.rs
+index b6317d0..08f4407 100644
+--- a/crates/uzu-engine/build/cpu/compiler.rs
++++ b/crates/uzu-engine/build/cpu/compiler.rs
+@@ -166,11 +166,8 @@ impl CpuCompiler {
+             .strip_prefix(&self.src_dir)
+             .context("source is not in src_dir")?
+             .with_extension("")
+-            .as_os_str()
+-            .to_str()
+-            .unwrap()
+-            .split("/")
+-            .map(|s| s.to_string())
++            .iter()
++            .map(|component| component.to_str().expect("kernel path is not UTF-8").to_owned())
+             .collect();
+ 
+         let source_contents = fs::read_to_string(&source_path).context("cannot read the source file")?;
