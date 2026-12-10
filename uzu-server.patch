@@ -1,5 +1,17 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index e462ebe..a0e3329 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -3180,6 +3180,7 @@ dependencies = [
+ name = "hanashi"
+ version = "0.6.13"
+ dependencies = [
++ "chrono",
+  "indexmap 2.14.2",
+  "libc",
+  "minijinja",
 diff --git a/crates/legacy/cli/src/server/runner.rs b/crates/legacy/cli/src/server/runner.rs
-index e58d1ab8..c6ab8bcc 100644
+index e58d1ab..c6ab8bc 100644
 --- a/crates/legacy/cli/src/server/runner.rs
 +++ b/crates/legacy/cli/src/server/runner.rs
 @@ -171,7 +171,10 @@ pub async fn run_server(
@@ -14,6 +26,53 @@ index e58d1ab8..c6ab8bcc 100644
      let engine = Engine::new(engine_config).await.context("Failed to create engine")?;
  
      let resolved = engine.model(model.clone()).await?.with_context(|| format!("Model not found: {model}"))?;
+diff --git a/crates/legacy/hanashi/Cargo.toml b/crates/legacy/hanashi/Cargo.toml
+index a8f7a17..1ae41cb 100644
+--- a/crates/legacy/hanashi/Cargo.toml
++++ b/crates/legacy/hanashi/Cargo.toml
+@@ -23,6 +23,9 @@ libc.workspace = true
+ indexmap.workspace = true
+ tracing.workspace = true
+ 
++[target.'cfg(windows)'.dependencies]
++chrono.workspace = true
++
+ [build-dependencies]
+ serde_json.workspace = true
+ 
+diff --git a/crates/legacy/hanashi/src/chat/hanashi/renderer/functions/strftime_now.rs b/crates/legacy/hanashi/src/chat/hanashi/renderer/functions/strftime_now.rs
+index 2191e10..588f351 100644
+--- a/crates/legacy/hanashi/src/chat/hanashi/renderer/functions/strftime_now.rs
++++ b/crates/legacy/hanashi/src/chat/hanashi/renderer/functions/strftime_now.rs
+@@ -1,6 +1,8 @@
++#[cfg(not(windows))]
+ use std::{ffi::CString, mem::MaybeUninit};
+ 
+ /// Formats the current local time according to the provided `strftime` pattern
++#[cfg(not(windows))]
+ pub fn strftime_now(format_string: String) -> String {
+     let Ok(c_format) = CString::new(format_string) else {
+         return String::new();
+@@ -38,3 +40,19 @@ pub fn strftime_now(format_string: String) -> String {
+         }
+     }
+ }
++
++/// Formats the current local time according to the provided `strftime` pattern.
++#[cfg(windows)]
++pub fn strftime_now(format_string: String) -> String {
++    use std::fmt::Write as _;
++
++    if format_string.contains('\0') {
++        return String::new();
++    }
++    let local = chrono::Local::now();
++    let mut buffer = String::new();
++    if write!(buffer, "{}", local.format(&format_string)).is_err() || buffer.len() >= 4096 {
++        return String::new();
++    }
++    buffer
++}
 diff --git a/crates/uzu-engine/src/safetensors.rs b/crates/uzu-engine/src/safetensors.rs
 index 2bdc7a7..1d09abc 100644
 --- a/crates/uzu-engine/src/safetensors.rs
@@ -32,13 +91,13 @@ index 2bdc7a7..1d09abc 100644
 +
 +#[cfg(windows)]
 +use std::os::windows::fs::FileExt;
-
+ 
  use derive_more::Debug;
  use serde::Deserialize;
 @@ -80,16 +88,37 @@ pub struct ParameterLoader<'a, B: Backend> {
      data_offset: u64,
  }
-
+ 
 +#[cfg(not(windows))]
 +fn read_exact_at(file: &File, buffer: &mut [u8], offset: u64) -> io::Result<()> {
 +    file.read_exact_at(buffer, offset)
@@ -93,62 +152,3 @@ index 2bdc7a7..1d09abc 100644
          tensor.read.set(true);
          Ok(data.into_boxed_slice())
      }
-diff --git a/Cargo.lock b/Cargo.lock
-index e462ebe..a0e3329 100644
---- a/Cargo.lock
-+++ b/Cargo.lock
-@@ -3180,6 +3180,7 @@ dependencies = [
- name = "hanashi"
- version = "0.6.13"
- dependencies = [
-+ "chrono",
-  "indexmap 2.14.2",
-  "libc",
-  "minijinja",
-diff --git a/crates/legacy/hanashi/Cargo.toml b/crates/legacy/hanashi/Cargo.toml
-index a8f7a17..1ae41cb 100644
---- a/crates/legacy/hanashi/Cargo.toml
-+++ b/crates/legacy/hanashi/Cargo.toml
-@@ -23,6 +23,9 @@ libc.workspace = true
- indexmap.workspace = true
- tracing.workspace = true
-
-+[target.'cfg(windows)'.dependencies]
-+chrono.workspace = true
-+
- [build-dependencies]
- serde_json.workspace = true
-
-diff --git a/crates/legacy/hanashi/src/chat/hanashi/renderer/functions/strftime_now.rs b/crates/legacy/hanashi/src/chat/hanashi/renderer/functions/strftime_now.rs
-index 2191e10..588f351 100644
---- a/crates/legacy/hanashi/src/chat/hanashi/renderer/functions/strftime_now.rs
-+++ b/crates/legacy/hanashi/src/chat/hanashi/renderer/functions/strftime_now.rs
-@@ -1,6 +1,8 @@
-+#[cfg(not(windows))]
- use std::{ffi::CString, mem::MaybeUninit};
-
- /// Formats the current local time according to the provided `strftime` pattern
-+#[cfg(not(windows))]
- pub fn strftime_now(format_string: String) -> String {
-     let Ok(c_format) = CString::new(format_string) else {
-         return String::new();
-@@ -38,3 +40,19 @@ pub fn strftime_now(format_string: String) -> String {
-         }
-     }
- }
-+
-+/// Formats the current local time according to the provided `strftime` pattern.
-+#[cfg(windows)]
-+pub fn strftime_now(format_string: String) -> String {
-+    use std::fmt::Write as _;
-+
-+    if format_string.contains('\0') {
-+        return String::new();
-+    }
-+    let local = chrono::Local::now();
-+    let mut buffer = String::new();
-+    if write!(buffer, "{}", local.format(&format_string)).is_err() || buffer.len() >= 4096 {
-+        return String::new();
-+    }
-+    buffer
-+}
