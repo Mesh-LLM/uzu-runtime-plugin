@@ -90,8 +90,54 @@ jobs:
           name: uzu-runtime-plugin-${{ matrix.target }}
           if-no-files-found: error
           path: dist/uzu-runtime-plugin-${{ matrix.target }}.tar.gz*
+  package-windows:
+    name: Package Windows (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: windows-2022, target: x86_64-pc-windows-msvc}
+          - {runner: windows-11-arm, target: aarch64-pc-windows-msvc}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Install pinned native Rust
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          rustup set default-host "$TARGET"
+          rustup toolchain install 1.99.0 --profile minimal --component rustfmt --component clippy
+          [[ $(rustup run 1.99.0 rustc -vV | sed -n 's/^host: //p' | tr -d '\r') == "$TARGET" ]]
+      - name: Verify adapter and Windows process lifecycle
+        run: |
+          rustup run 1.99.0 cargo fmt --all --check
+          rustup run 1.99.0 cargo clippy --locked --all-targets -- -D warnings
+          rustup run 1.99.0 cargo test --locked
+      - name: Check release version
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          v=${GITHUB_REF_NAME#v}
+          grep -Fqx "version = \"$v\"" < <(tr -d '\r' < Cargo.toml)
+          grep -Fqx "version = \"$v\"" < <(tr -d '\r' < plugin.toml)
+      - name: Fetch pinned engine
+        run: |
+          git clone -c core.autocrlf=false --filter=blob:none https://github.com/trymirai/uzu.git "$RUNNER_TEMP/uzu"
+          git -C "$RUNNER_TEMP/uzu" checkout --detach 0d60981a899c79fc1c29ab3ca1c5aeff937affff
+      - name: Build and smoke extracted CPU archive
+        run: bash scripts/package-windows.sh "$RUNNER_TEMP/uzu"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: uzu-runtime-plugin-${{ matrix.target }}
+          if-no-files-found: error
+          path: dist/uzu-runtime-plugin-${{ matrix.target }}.zip*
   publish:
-    needs: [package, package-linux]
+    needs: [package, package-linux, package-windows]
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -111,5 +157,5 @@ jobs:
           cd dist
           sha256sum -c ./*.sha256
           gh release create "$GITHUB_REF_NAME" --verify-tag --title "Uzu runtime $GITHUB_REF_NAME" \
-            --notes 'Apple Silicon Metal on macOS 26.4+ and CPU on Linux x86-64 and ARM64. Includes pinned patched Uzu and licenses. See README for model arguments.' \
-            ./*.tar.gz ./*.sha256
+            --notes 'Apple Silicon Metal on macOS 26.4+ and CPU on Linux and Windows x86-64 and ARM64. Includes pinned patched Uzu and licenses. See README for model arguments.' \
+            ./*.tar.gz ./*.zip ./*.sha256

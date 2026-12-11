@@ -1,4 +1,4 @@
 name = "uzu-runtime-plugin"
 version = "0.1.1"
-description = "Local Uzu Metal inference for Mesh"
+description = "Local Uzu inference for Mesh"
 command = "uzu-runtime-plugin"

@@ -7,8 +7,9 @@ routing; this external plugin owns a local Uzu server and its lifecycle.
 **Experimental.** Tested on an M5 Max with MeshLLM 0.78.1. Requires MeshLLM v0.77+
 and Uzu-converted models; GGUF and Skippy split execution are not supported.
 The packaging workflow builds the patched Uzu engine for Apple Silicon Metal
-on **macOS 26.4+** and for CPU inference on Linux x86-64 and ARM64. The Linux
-engine requires a glibc-based distribution and the ALSA runtime library.
+on **macOS 26.4+** and for CPU inference on Linux and Windows, each on x86-64
+and ARM64. The Linux engine requires a glibc-based distribution and the ALSA
+runtime library.
 See [releases](https://github.com/Mesh-LLM/uzu-runtime-plugin/releases) for published archives.
 
 ## Binary packages
@@ -47,7 +48,9 @@ Use the configuration below with name `uzu-runtime-plugin` and command pointing
 to the extracted `uzu-runtime-plugin/uzu-runtime-plugin`. Keep `uzu-server` beside
 it. The archive uses the repository name for Mesh GitHub-installer compatibility;
 the source-built control binary remains `uzu-plugin`. Model arguments are still
-required. No weights are bundled or downloaded during packaging/tests.
+required. On Windows, extract the matching `.zip` and keep `uzu-server.exe`
+beside `uzu-runtime-plugin.exe`. No weights are bundled or downloaded during
+packaging/tests.
 
 Both macOS executables are ad-hoc signed, **not Apple Developer signed or notarized**.
 Gatekeeper may require explicit approval of downloaded binaries; a checksum is
@@ -57,8 +60,10 @@ Maintainers: `bash scripts/package-macos.sh /path/to/clean/pinned/uzu` builds,
 signs, archives, checks hashes and smokes the extracted package. It restores the
 engine patch and cleans both Cargo targets afterwards. On Linux, run
 `bash scripts/package-linux.sh /path/to/clean/pinned/uzu` with CMake, pkg-config,
-and the ALSA and OpenSSL development packages installed. Both scripts run on PRs
-and release tags. Only matching `vX.Y.Z` tags publish releases;
+and the ALSA and OpenSSL development packages installed. On Windows, run
+`bash scripts/package-windows.sh /path/to/clean/pinned/uzu` from Git Bash with
+the native MSVC C++ build tools and Rust 1.99.0 installed. The packaging
+scripts run on PRs and release tags. Only matching `vX.Y.Z` tags publish releases;
 manual dispatch just produces workflow artifacts.
 
 ## Performance
@@ -150,7 +155,9 @@ conversion advertises no tool support; do not assume agent tool-call compatibili
 - Mesh IPC provides control/initialization and a managed HTTP endpoint. Tensors
   stay inside Uzu. The engine starts only after a compatible host handshake.
 - A dedicated supervisor shuts down the owned backend on disconnect or plugin
-  termination. Tests include plugin SIGKILL and unrelated-process safety.
+  termination. On Windows the plugin owns a Job Object that reaps the
+  supervisor and its descendants. Lifecycle tests check hard termination
+  and confirm unrelated processes survive.
 - A loopback adapter decodes HTTP chunk framing before returning
   connection-delimited JSON/SSE to Mesh, working around framing failures observed
   with the tested host. It monitors cancellation; a live cancellation/fresh-request
@@ -160,6 +167,6 @@ conversion advertises no tool support; do not assume agent tool-call compatibili
 - Single-node Apple Silicon only tested. No public/multi-node qualification,
   release-install test, plugin catalog publication, or automatic updater yet.
 
-`just verify` runs formatting, warning-denying Clippy, and all seven plugin tests.
+`just verify` runs formatting, warning-denying Clippy, and the plugin tests.
 Tests use fake backends, never models or Keychain. `just clean` removes Cargo
 outputs. The control plugin is Apache-2.0; Uzu is MIT-licensed.

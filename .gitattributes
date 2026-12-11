@@ -1,0 +1,2 @@
+# Git applies an upstream patch verbatim on every platform.
+/uzu-server.patch text eol=lf whitespace=-blank-at-eol
