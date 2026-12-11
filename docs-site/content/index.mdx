@@ -1,0 +1,129 @@
+---
+title: Mesh uzu-runtime plugin
+description: An experimental external Mesh plugin that runs Uzu's Apple Silicon inference engine with a Mesh-managed lifecycle.
+---
+
+# Introducing the uzu-runtime plugin
+
+> **Experimental.** This plugin is a prototype. It has been tested on a single
+> machine (Apple M5 Max) against MeshLLM 0.78.1, requires macOS 26.4+ on Apple
+> Silicon, and has no multi-node, release-install, plugin-catalog, or automatic
+> update qualification yet.
+
+The `uzu-runtime-plugin` is an external [Mesh](https://github.com/Mesh-LLM/mesh-llm)
+plugin that runs [Uzu](https://github.com/trymirai/uzu)'s Apple Silicon
+inference engine locally. Mesh owns model discovery and routing; the plugin
+owns a local Uzu server and its lifecycle: it launches a patched,
+credential-free `uzu-server` behind the scenes, exposes it to Mesh as a
+managed OpenAI-compatible inference provider, and shuts the engine down when
+the host disconnects.
+
+## Why use it
+
+- **Speed on Apple Silicon.** In a best-effort Qwen3.8-27B comparison on one
+  M5 Max (October 28, 2026), Uzu reached roughly 2.8–9.6× the throughput of
+  released Skippy 0.78.1 depending on the prompt. See
+  [the method and its limits](#performance-at-a-glance) and the
+  full [benchmark write-up](https://github.com/Mesh-LLM/uzu-runtime-plugin/blob/main/docs/PERFORMANCE.md).
+- **Credential-free serving.** The bundled engine is patched so startup never
+  touches the macOS Keychain or scans for other local providers.
+- **Mesh-managed lifecycle.** A dedicated supervisor reaps the engine when
+  Mesh disconnects or the plugin is killed — including SIGKILL, which is
+  covered by tests.
+- **No GGUF required.** Models come from Uzu's converted-model catalog and are
+  downloaded on first launch through Uzu itself.
+
+The trade-offs are real: GGUF and Skippy split execution are **not**
+supported, the tested model conversion advertises no tool support, and the
+HTTP adapter has hard size and time limits (see
+[Architecture](/architecture/)).
+
+## The shortest working example
+
+Install the released package with the stock Mesh CLI, point Mesh at a model,
+and serve:
+
+```sh
+mesh-llm plugins install Mesh-LLM/uzu-runtime-plugin
+```
+
+```toml
+# ~/.mesh-llm/config.toml
+[runtime]
+mode = "on_demand"
+
+[[plugin]]
+name = "uzu-runtime-plugin"
+args = ["--model", "alibaba:qwen3.8:27b:mirai:mirai-m:4"]
+```
+
+```sh
+mesh-llm serve
+curl http://127.0.0.1:9337/v1/models
+```
+
+The first launch downloads missing weights through Uzu — allow time for the
+download and load. Details and the manual-download path are in
+[Install the release](/getting-started/).
+
+## What the plugin does internally
+
+`src/main.rs` does five things, in order:
+
+1. **Refuses to run standalone.** Without `MESH_LLM_PLUGIN_ENDPOINT` in the
+   environment — set by the Mesh host — it exits with "launch through Mesh;
+   no engine started".
+2. **Binds two ephemeral loopback ports**: one for the Uzu server, one for a
+   small HTTP adapter that sits in front of it.
+3. **Declares itself to Mesh** with the `plugin!` macro: a `uzu` inference
+   provider pointing at the adapter's `/v1` route, managed by the plugin.
+4. **Waits for a compatible host handshake** (protocol version checked, 15
+   second timeout) before starting anything.
+5. **Runs a `/bin/sh` supervisor** that starts the patched `uzu-server`
+   (`server --model … --host 127.0.0.1 --port … --no-prefix-cache`) and kills
+   it when Mesh disconnects or the plugin terminates. Every external argument
+   is a separate argv item — no command interpolation.
+
+Tensors stay inside Uzu; the adapter only rewrites HTTP framing for Mesh
+hosts that mangle chunked SSE (see [Architecture](/architecture/)).
+
+## Performance at a glance
+
+Best-effort comparison on one M5 Max (128 GB), warm medians across two
+passes, temperature 0, thinking disabled, 256-token cap:
+
+| Workload | Released Skippy 0.78.1 | Uzu | Speedup |
+| --- | ---: | ---: | ---: |
+| Compiler paragraph | ~21 tok/s | 59–66 tok/s | 2.8–3.1× |
+| Rainbow explanation | 19–23 tok/s | 69–87 tok/s | 3.6–3.8× |
+| Merge-sorted-lists code prefix | ~23 tok/s | 180–221 tok/s | 7.8–9.6× |
+
+These are similar-footprint packages, **not identical quantizations** (Skippy
+UD-Q4_K_M GGUF is 16.46 GB; Uzu mirai-m4 is 14.53 GB plus a 1.03 GB draft).
+Throughput was measured against each engine directly, not through Mesh
+routing. Thermal state was uncontrolled, and quality, tool use, and
+long-context performance were not evaluated. The full method, prompts, and
+caveats live in
+[`docs/PERFORMANCE.md`](https://github.com/Mesh-LLM/uzu-runtime-plugin/blob/main/docs/PERFORMANCE.md),
+which stays the source of record.
+
+## Repository layout
+
+| Path | Purpose |
+| --- | --- |
+| `plugin.toml` | Plugin manifest: name, version, description, launch command. |
+| `src/main.rs` | Entrypoint: startup gate, handshake, supervisor, provider declaration. |
+| `src/http_transport.rs` | The loopback HTTP framing adapter and its tests. |
+| `tests/lifecycle.rs` | Supervisor and handshake lifecycle tests (fake backends, never models). |
+| `uzu-server.patch` | The credential-free startup patch applied to pinned Uzu. |
+| `scripts/package-macos.sh` | Build, sign, archive, and smoke the Apple Silicon package. |
+| `.github/workflows/release.yml` | macOS packaging workflow; only `vX.Y.Z` tags publish releases. |
+| `docs/PERFORMANCE.md` | The benchmark method, prompts, and limits. |
+
+## Learn
+
+- [Install the release](/getting-started/)
+- [Build from source](/getting-started/build/)
+- [Configuration and model IDs](/configuration/)
+- [Architecture, limits, and failure modes](/architecture/)
+- [Releasing](/releasing/)

@@ -170,3 +170,7 @@ conversion advertises no tool support; do not assume agent tool-call compatibili
 `just verify` runs formatting, warning-denying Clippy, and the plugin tests.
 Tests use fake backends, never models or Keychain. `just clean` removes Cargo
 outputs. The control plugin is Apache-2.0; Uzu is MIT-licensed.
+
+The same guidance is published as a browsable site in
+[docs-site](docs-site/). Run `npm run dev` in that directory for a local
+preview, or `npm run build` to produce the static site in `docs-site/out`.
